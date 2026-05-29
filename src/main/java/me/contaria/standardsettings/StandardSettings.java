@@ -1,121 +1,171 @@
 package me.contaria.standardsettings;
 
-import me.contaria.standardsettings.mixin.accessors.BakedModelManagerAccessor;
-import me.contaria.standardsettings.options.StandardSetting;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.options.KeyBinding;
-import net.minecraft.client.resource.language.LanguageDefinition;
-import net.minecraft.client.resource.language.LanguageManager;
-import net.minecraft.client.util.Window;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-import org.jetbrains.annotations.Nullable;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.OptionInstance;
+import net.minecraft.client.Options;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
-public class StandardSettings {
-    public static final Logger LOGGER = LogManager.getLogger();
-    public static final boolean HAS_SODIUM = FabricLoader.getInstance().isModLoaded("sodium");
-    public static StandardSettingsConfig config;
+/**
+ * StandardSettings — Minecraft 26.1.2 port.
+ *
+ * <p>The original (contariaa/StandardSettings, MC 1.16.1) re-applied a configured set of
+ * options at the start of every run so reset-heavy speedrunning always begins from a known
+ * baseline. That mod was built on 1.16's removed {@code Option}/{@code GameOptions} API and
+ * a hard SpeedrunAPI dependency that has no 26.1.2 build.
+ *
+ * <p>This is a clean reimplementation of that core purpose for 26.1.2: on every world join
+ * it reads {@code standardsettings.txt} from the game directory and applies the listed
+ * options via {@link OptionInstance}. On first run (no file) it writes the current option
+ * values as an editable template. No mixins — it hooks Fabric's JOIN event.
+ *
+ * <p>Scope note vs. the original: the in-game config GUI, live language/mipmap reload, and
+ * key-binding serialization are intentionally not ported. This covers the gameplay-relevant
+ * numeric/boolean options. Add more entries in {@link #buildSettings} as needed.
+ */
+public class StandardSettings implements ClientModInitializer {
 
-    @Nullable
-    private static StandardSettingsCache settingsCache;
+	public static final String MOD_ID = "standardsettings";
+	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+	public static final String FILE_NAME = "standardsettings.txt";
 
-    public static String lastWorld;
-    public static boolean onWorldJoinPending;
-    public static boolean autoF3EscPending;
+	private final List<Setting> settings = new ArrayList<>();
 
-    public static void reset() {
-        config.update();
-        for (StandardSetting<?> setting : config.standardSettings) {
-            setting.resetOption();
-        }
-        updateSettings();
-        LOGGER.info("Loaded StandardSettings");
-    }
+	@Override
+	public void onInitializeClient() {
+		LOGGER.info("StandardSettings (26.1.2 port) initializing");
+		// Apply on every world join — for a reset mod that means every fresh run.
+		ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(this::apply));
+	}
 
-    public static void onWorldJoin() {
-        onWorldJoinPending = false;
-        for (StandardSetting<?> setting : config.standardSettingsOnWorldJoin) {
-            setting.resetOption();
-        }
-        updateSettings();
-        LOGGER.info("Loaded StandardSettings on World Join");
-    }
+	private Path file() {
+		return FabricLoader.getInstance().getGameDir().resolve(FILE_NAME);
+	}
 
-    public static void updateSettings() {
-        MinecraftClient client = MinecraftClient.getInstance();
-        Window window = client.getWindow();
+	private void buildSettings(Options o) {
+		settings.clear();
+		settings.add(Setting.ofInt("renderDistance", o.renderDistance()));
+		settings.add(Setting.ofInt("simulationDistance", o.simulationDistance()));
+		settings.add(Setting.ofInt("fov", o.fov()));
+		settings.add(Setting.ofInt("maxFps", o.framerateLimit()));
+		settings.add(Setting.ofInt("guiScale", o.guiScale()));
+		settings.add(Setting.ofInt("biomeBlendRadius", o.biomeBlendRadius()));
+		settings.add(Setting.ofDouble("gamma", o.gamma()));
+		settings.add(Setting.ofDouble("mouseSensitivity", o.sensitivity()));
+		settings.add(Setting.ofDouble("fovEffectScale", o.fovEffectScale()));
+		settings.add(Setting.ofDouble("entityDistanceScaling", o.entityDistanceScaling()));
+		settings.add(Setting.ofBool("entityShadows", o.entityShadows()));
+		settings.add(Setting.ofBool("bobView", o.bobView()));
+		settings.add(Setting.ofBool("enableVsync", o.enableVsync()));
+		settings.add(Setting.ofBool("autoJump", o.autoJump()));
+	}
 
-        window.applyVideoMode();
+	private void apply() {
+		Minecraft client = Minecraft.getInstance();
+		if (client == null || client.options == null) {
+			return;
+		}
+		Options o = client.options;
+		buildSettings(o);
 
-        if (window.getScaleFactor() != client.options.guiScale) {
-            client.onResolutionChanged();
-        }
+		Path path = file();
+		try {
+			if (!Files.exists(path)) {
+				writeTemplate(path);
+				LOGGER.info("{} not found — wrote current options as an editable template", FILE_NAME);
+				return; // nothing to override on the first run
+			}
 
-        LanguageManager languageManager = client.getLanguageManager();
-        if (!languageManager.getLanguage().getCode().equals(client.options.language)) {
-            LanguageDefinition language = languageManager.getLanguage(client.options.language);
-            if (language == null) {
-                language = languageManager.getLanguage(client.options.language = "en_us");
-            }
-            languageManager.setLanguage(language);
-            languageManager.apply(client.getResourceManager());
-        }
+			Map<String, Setting> byId = new HashMap<>();
+			for (Setting s : settings) {
+				byId.put(s.id, s);
+			}
 
-        BakedModelManagerAccessor bakedModelManager = (BakedModelManagerAccessor) client.getBakedModelManager();
-        if (bakedModelManager.standardsettings$getMipmap() != client.options.mipmapLevels) {
-            client.resetMipmapLevels(client.options.mipmapLevels);
-            bakedModelManager.standardsettings$apply(bakedModelManager.standardsettings$prepare(client.getResourceManager(), client.getProfiler()), client.getResourceManager(), client.getProfiler());
-        }
+			int applied = 0;
+			for (String raw : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+				String line = raw.trim();
+				if (line.isEmpty() || line.startsWith("#")) {
+					continue;
+				}
+				int idx = line.indexOf(':');
+				if (idx < 0) {
+					continue;
+				}
+				String id = line.substring(0, idx).trim();
+				String value = line.substring(idx + 1).trim();
+				Setting s = byId.get(id);
+				if (s == null) {
+					continue; // unknown / unsupported key — ignore
+				}
+				try {
+					s.apply(value);
+					applied++;
+				} catch (RuntimeException e) {
+					LOGGER.warn("StandardSettings: bad value for '{}': '{}'", id, value);
+				}
+			}
 
-        KeyBinding.updateKeysByCode();
+			o.save();
+			LOGGER.info("StandardSettings applied {} option(s) on world join", applied);
+		} catch (IOException e) {
+			LOGGER.warn("StandardSettings: failed to read/apply {}", FILE_NAME, e);
+		}
+	}
 
-        client.options.write();
-    }
+	private void writeTemplate(Path path) throws IOException {
+		List<String> lines = new ArrayList<>();
+		lines.add("# StandardSettings (26.1.2) — applied to your options on every world join.");
+		lines.add("# Format: <id>:<value>. Remove a line to leave that option untouched.");
+		for (Setting s : settings) {
+			lines.add(s.id + ":" + s.read());
+		}
+		Files.write(path, lines, StandardCharsets.UTF_8);
+	}
 
-    public static void createCache() {
-        if (lastWorld != null && !(settingsCache != null && lastWorld.equals(settingsCache.getId()))) {
-            settingsCache = new StandardSettingsCache(lastWorld);
-            LOGGER.info("Cached options for '{}'", lastWorld);
-        }
-    }
+	/** A single configurable option: how to read its current value and how to apply a string. */
+	private static final class Setting {
+		final String id;
+		private final Supplier<String> reader;
+		private final Consumer<String> applier;
 
-    public static void loadCache(String worldName) {
-        if (settingsCache != null && worldName.equals(settingsCache.getId())) {
-            settingsCache.load();
-            settingsCache = null;
-            LOGGER.info("Restored cached options for '{}'", worldName);
-        }
-    }
+		private Setting(String id, Supplier<String> reader, Consumer<String> applier) {
+			this.id = id;
+			this.reader = reader;
+			this.applier = applier;
+		}
 
-    public static void resetPendingActions() {
-        onWorldJoinPending = false;
-        autoF3EscPending = false;
-    }
+		String read() {
+			return reader.get();
+		}
 
-    public static void saveToWorldFile(String worldName) {
-        List<String> options = new ArrayList<>();
-        for (StandardSetting<?> setting : config.standardSettings) {
-            options.add(setting.getID() + ":" + setting.getOption());
-        }
-        for (StandardSetting<?> setting : config.standardSettingsOnWorldJoin) {
-            options.add(setting.getID() + ":" + setting.get());
-        }
-        try {
-            Files.write(MinecraftClient.getInstance().getLevelStorage().getSavesDirectory().resolve(worldName).resolve("standardoptions.txt"), options, StandardCharsets.UTF_8);
-            LOGGER.info("Saved standardoptions to world file.");
-        } catch (IOException e) {
-            LOGGER.warn("Failed to save standardoptions to world file.", e);
-        }
-    }
+		void apply(String value) {
+			applier.accept(value);
+		}
 
-    public static boolean isEnabled() {
-        return !config.showIntroductionScreen && config.toggleStandardSettings;
-    }
+		static Setting ofInt(String id, OptionInstance<Integer> opt) {
+			return new Setting(id, () -> String.valueOf(opt.get()), v -> opt.set(Integer.parseInt(v)));
+		}
+
+		static Setting ofDouble(String id, OptionInstance<Double> opt) {
+			return new Setting(id, () -> String.valueOf(opt.get()), v -> opt.set(Double.parseDouble(v)));
+		}
+
+		static Setting ofBool(String id, OptionInstance<Boolean> opt) {
+			return new Setting(id, () -> String.valueOf(opt.get()), v -> opt.set(Boolean.parseBoolean(v)));
+		}
+	}
 }

@@ -8,3 +8,12 @@ pluginManagement {
 		gradlePluginPortal()
 	}
 }
+
+// Auto-provisions the JDK matching the java.toolchain in build.gradle (JDK 25)
+// so the build works without a manually installed JDK 25.
+plugins {
+	id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
+// Should match your modid
+rootProject.name = 'standardsettings'
