@@ -28,7 +28,21 @@ gameplay-relevant numeric/boolean options and uses Fabric's JOIN event instead o
 
 ## Status / testing
 
-**Compiles and builds cleanly against 26.1.2. Not yet runtime-tested in-game** — the port
-was developed in a headless environment with no way to launch Minecraft. Please verify
-in-game: drop the jar in `mods/` alongside Fabric API, join a world, confirm
-`standardsettings.txt` is created, edit a value, rejoin, and confirm it applies.
+**Compiles and builds cleanly against 26.1.2, and verified to load + initialize in a live
+client** via Loom `runClient` (offline dev auth). Confirmed from the client log:
+
+```
+Loading ... mods: ... standardsettings 3.0.0-26.1.2
+[Render thread/INFO] (Minecraft) Backend library: LWJGL version 3.4.1-snapshot
+[Render thread/INFO] (standardsettings) StandardSettings (26.1.2 port) initializing
+```
+
+i.e. a real OpenGL/LWJGL context was created, Fabric loaded the mod, and its
+`onInitializeClient` ran without crashing; the client reached the title screen + resource
+reload cleanly.
+
+**Remaining manual check (apply-on-join):** the apply logic fires on Fabric's `JOIN` event
+and uses verified `OptionInstance` APIs, but actually entering a world can't be automated
+headlessly. To confirm end to end: launch with the jar in `mods/`, create/join a world,
+confirm `standardsettings.txt` is created, edit a value (e.g. `fov:90`), rejoin, confirm it
+applies.
